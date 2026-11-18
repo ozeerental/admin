@@ -406,6 +406,24 @@ a.btn{text-decoration:none;display:inline-block;}
   .inv-count{font-size:.6rem;letter-spacing:.6px;padding:.22rem .5rem;}
   .inv-actions .btn{flex:1 1 auto;text-align:center;}
 }
+/* ── REJECT: email the reason, then delete the application ── */
+#rejectModal{z-index:1100;}
+.rj-box{max-width:560px;}
+.rj-who{display:flex;flex-direction:column;gap:2px;margin-bottom:1rem;}
+.rj-who strong{font-size:1.05rem;color:#fff;}
+.rj-who span{font-size:.82rem;color:rgba(255,255,255,.55);word-break:break-all;}
+.rj-picks{display:flex;flex-wrap:wrap;gap:.4rem;margin:.1rem 0 .6rem;}
+.rj-pick{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);color:rgba(255,255,255,.8);border-radius:999px;padding:.3rem .7rem;font-size:.72rem;cursor:pointer;font-family:inherit;}
+.rj-pick:hover{border-color:#F5A623;color:#F5A623;}
+.rj-in{width:100%;min-width:0!important;resize:vertical;min-height:96px;line-height:1.45;}
+.rj-prev{background:rgba(255,255,255,.04);border-left:3px solid #F5A623;border-radius:6px;padding:.7rem .9rem;margin:.9rem 0;font-size:.82rem;line-height:1.5;color:rgba(255,255,255,.75);white-space:pre-wrap;word-break:break-word;}
+.rj-prev b{color:#fff;}
+.rj-note{background:rgba(245,166,35,.12);border:1px solid rgba(245,166,35,.35);border-radius:8px;padding:.7rem .9rem;margin-bottom:1rem;font-size:.84rem;line-height:1.5;color:#F5A623;}
+.rj-warn{background:rgba(239,68,68,.1);border:1px solid rgba(239,68,68,.3);border-radius:8px;padding:.7rem .9rem;font-size:.82rem;line-height:1.5;color:#fca5a5;}
+.rj-err{color:#f87171;font-size:.84rem;line-height:1.5;margin-top:.8rem;white-space:pre-wrap;}
+.rj-err:empty{display:none;}
+.rj-actions{display:flex;gap:.6rem;justify-content:flex-end;flex-wrap:wrap;margin-top:1.1rem;}
+@media(max-width:600px){.rj-actions .btn{flex:1 1 100%;}}
 </style>
 </head>
 <body>
@@ -2121,6 +2139,232 @@ document.addEventListener('DOMContentLoaded', async function(){
   var s = await window._sb.auth.getSession();
   if(s && s.data && s.data.session) loadInvites();
 });
+</script>
+
+
+<!-- REJECT: email the reason, then delete the application -->
+<div class="modal" id="rejectModal">
+  <div class="modal-box rj-box">
+    <div class="modal-head"><h3>Reject application</h3><button class="modal-close" onclick="rjClose()">×</button></div>
+    <div class="modal-body">
+      <div class="rj-who"><strong id="rj_name"></strong><span id="rj_email"></span></div>
+      <div class="rj-note" id="rj_done" style="display:none"></div>
+      <div id="rj_reasonWrap">
+        <label class="inv-lbl" for="rj_reason">Reason. He will read this word for word.</label>
+        <div class="rj-picks" id="rj_picks"></div>
+        <textarea class="search-input rj-in" id="rj_reason" maxlength="800" placeholder="Type the exact reason why his application can’t be processed"></textarea>
+        <div class="rj-prev" id="rj_prev"></div>
+      </div>
+      <div class="rj-warn">When you press the button, we <b>email him</b> the reason and politely ask him to apply again (you send the new code yourself). Then his application, documents and uploaded photos are <b>permanently deleted</b>. This cannot be undone.</div>
+      <div class="rj-err" id="rj_err"></div>
+      <div class="rj-actions">
+        <button class="btn btn-sm" id="rj_cancel" onclick="rjClose()">Cancel</button>
+        <button class="btn btn-danger" id="rj_go" onclick="rjGo()">Send email and delete application</button>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+/* REJECT = EMAIL THE REASON, THEN DELETE THE APPLICATION.
+   Takes over what both Reject buttons do. New (Pending) applications only, and only
+   people who have never rented. The email goes first; nothing is deleted unless it was sent.
+   Deleting uses the same steps as the existing Delete button (documents, uploaded files, the driver). */
+(function(){
+  var PHONE = '0450 786 145', ADMIN_EMAIL = 'admin@ozeerentals.com.au';
+  var rj = { id:null, name:'', first:'', email:'', emailed:false, busy:false };
+  var sentIds = {};   // remembers, for this visit, who has already been emailed
+  function $(i){ return document.getElementById(i); }
+  function esc(t){ return String(t == null ? '' : t).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+  var PICKS = [
+    ['Licence expired',     'Your driver’s licence has expired. Please renew it, or send us a current licence.'],
+    ['Photo not clear',     'The photo of your document is not clear enough to read. Please take a new photo in good light, with all four corners showing.'],
+    ['Wrong file format',   'A file you uploaded is not in the right format. Please upload PDF, JPG or PNG files, up to 10MB each.'],
+    ['Document missing',    'A required document is missing: '],
+    ['Visa / VEVO',         'Your visa or VEVO is missing or has expired. Please send a current one.'],
+    ['Details don’t match', 'The details on your documents do not match the details you entered in the application.']
+  ];
+
+  function preview(){
+    var r = $('rj_reason').value.trim();
+    $('rj_prev').innerHTML = '<b>He will receive:</b>\nHi' + (rj.first ? ' ' + esc(rj.first) : '') + ', we were not able to process your application this time.\n<b>Reason:</b> '
+      + (r ? esc(r) : '…') + '\nWe have deleted your application and documents from our system. Please call or WhatsApp us on ' + PHONE + ' and we will send you a new code so you can apply again.';
+  }
+  function setBusy(b, label){
+    rj.busy = b; $('rj_go').disabled = b; $('rj_cancel').disabled = b; $('rj_reason').disabled = b;
+    if(label) $('rj_go').textContent = label;
+  }
+
+  async function openIt(id){
+    if(rj.busy) return;
+    var list = (typeof allDrivers !== 'undefined' && allDrivers) ? allDrivers : [];
+    var d = list.find(function(x){ return x.id === id; });
+    var name = d ? (d.first_name + ' ' + (d.last_name || '')).trim() : 'this driver';
+    var r = await window._sb.from('drivers').select('id, first_name, last_name, email, status, notes').eq('id', id).maybeSingle();
+    if(r.error){ alert('Could not check this application, so nothing was changed.\n\n' + r.error.message); return; }
+    var row = r.data;
+    if(!row){ alert('This application is no longer in the system.'); try{ await loadDrivers(); }catch(_){} return; }
+    name = (row.first_name + ' ' + (row.last_name || '')).trim();
+    if(row.status !== 'Pending'){
+      alert(name + ' is ' + row.status + ', not a new application, so nothing was changed.\n\nThis button only handles new (Pending) applications. Their record is kept.');
+      return;
+    }
+    var f;
+    try{ f = await _driverFootprint(id); }
+    catch(e){ alert('Could not check what is attached to ' + name + ', so nothing was changed.\n\n' + e.message); return; }
+    if(f.rentals + f.weeks + f.payments + f.invoices + f.fines){
+      alert(name + ' has rental or money records, so nothing was changed.\n\nUse the 🗑️ Delete button if you really want to remove everything.');
+      return;
+    }
+    var email = String(row.email || '').trim();
+    var already = !!sentIds[id] || /Rejection email sent/.test(row.notes || '');
+    if(!email && !already){
+      alert('There is no email address saved for ' + name + ', so the reason can’t be emailed and nothing was changed.\n\nContact them another way, then use the 🗑️ Delete button.');
+      return;
+    }
+    rj.id = id; rj.name = name; rj.first = String(row.first_name || '').trim(); rj.email = email; rj.emailed = already;
+    $('rj_name').textContent = name; $('rj_email').textContent = email || '(no email saved)';
+    $('rj_err').textContent = ''; $('rj_reason').value = ''; $('rj_reason').disabled = false;
+    var done = $('rj_done');
+    if(already){
+      done.style.display = 'block';
+      done.textContent = 'The email with the reason has already been sent to ' + (email || 'him') + '. The email will NOT be sent again. Press the button to finish deleting his application.';
+      $('rj_reasonWrap').style.display = 'none'; $('rj_go').textContent = 'Finish deleting';
+    } else {
+      done.style.display = 'none'; $('rj_reasonWrap').style.display = 'block'; $('rj_go').textContent = 'Send email and delete application';
+      var box = $('rj_picks'); box.innerHTML = '';
+      PICKS.forEach(function(p){
+        var b = document.createElement('button'); b.type = 'button'; b.className = 'rj-pick'; b.textContent = p[0];
+        b.addEventListener('click', function(){
+          var t = $('rj_reason'); t.value = t.value.trim() ? t.value.replace(/\s+$/, '') + '\n' + p[1] : p[1];
+          preview(); t.focus();
+        });
+        box.appendChild(b);
+      });
+      preview();
+    }
+    setBusy(false);
+    $('rejectModal').classList.add('open');
+    if(!already) $('rj_reason').focus();
+  }
+
+  function closeIt(){ if(rj.busy) return; $('rejectModal').classList.remove('open'); }
+
+  function emailHtml(first, reason){
+    var r = esc(reason).replace(/\r?\n/g, '<br>');
+    return '<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;">'
+      + '<div style="background:#070b12;padding:24px;text-align:center;">'
+      + '<h1 style="color:#f8b400;margin:0;font-size:26px;">OZEE RENTALS</h1>'
+      + '<p style="color:#fff;margin:4px 0 0;font-size:13px;">Newcastle NSW Car Rentals</p></div>'
+      + '<div style="padding:28px;background:#fff;color:#333;font-size:15px;line-height:1.55;">'
+      + '<p>Hi' + (first ? ' ' + esc(first) : '') + ',</p>'
+      + '<p>Thank you for applying to rent with Ozee Rentals. Unfortunately we were not able to process your application this time.</p>'
+      + '<div style="background:#f8f8f8;border-left:4px solid #f8b400;padding:14px 16px;">'
+      + '<div style="font-size:12px;color:#888;text-transform:uppercase;letter-spacing:1px;">The reason</div>'
+      + '<div style="margin-top:6px;color:#070b12;">' + r + '</div></div>'
+      + '<p style="margin-top:18px;"><strong>Your privacy:</strong> we have deleted your application and the documents you uploaded from our system.</p>'
+      + '<p>We would be happy to hear from you again. When you are ready, please call or WhatsApp us on <strong>' + PHONE + '</strong> or email ' + ADMIN_EMAIL
+      + ' and we will send you a new application code, so you can apply again.</p>'
+      + '<p style="margin-top:24px;">Kind regards,<br><strong>Ozee Rentals Team</strong></p></div>'
+      + '<div style="background:#070b12;padding:16px;text-align:center;color:rgba(255,255,255,.5);font-size:11px;">'
+      + 'Ozee Rentals Pty Ltd · ABN 71 694 905 667 · 17A Drift St, West Wallsend, Newcastle NSW 2286</div></div>';
+  }
+
+  async function sendEmail(to, first, reason){
+    var res = await fetch('https://tbhqamcuewycaqertpba.supabase.co/functions/v1/send-driver-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + window._sb.supabaseKey, 'apikey': window._sb.supabaseKey },
+      body: JSON.stringify({ to: to, subject: 'Your Ozee Rentals application', html: emailHtml(first, reason) })
+    });
+    var data = {};
+    try{ data = await res.json(); }catch(_){}
+    if(!res.ok || data.error) throw new Error(data.error || ('Email send failed (' + res.status + ')'));
+  }
+
+  // Same steps as the Delete button, but each one is checked: if the database
+  // quietly refuses, we stop and say so instead of pretending it worked.
+  async function wipe(id){
+    var folder = 'driver_' + id;
+    var dr = await window._sb.from('documents').delete().eq('entity_type', 'driver').eq('entity_id', id);
+    if(dr.error) throw new Error('documents: ' + dr.error.message);
+    var left = await window._sb.from('documents').select('id', { count:'exact', head:true }).eq('entity_type', 'driver').eq('entity_id', id);
+    if(left.error) throw new Error('documents: ' + left.error.message);
+    if(left.count) throw new Error('documents: ' + left.count + ' could not be removed (the database refused)');
+
+    var listed = await window._sb.storage.from('driver-documents').list(folder, { limit:1000 });
+    if(listed.error) throw new Error('uploaded files: ' + listed.error.message);
+    var files = listed.data || [];
+    if(files.length){
+      var rm = await window._sb.storage.from('driver-documents').remove(files.map(function(x){ return folder + '/' + x.name; }));
+      if(rm.error) throw new Error('uploaded files: ' + rm.error.message);
+      var again = await window._sb.storage.from('driver-documents').list(folder, { limit:1000 });
+      if(again.error) throw new Error('uploaded files: ' + again.error.message);
+      if((again.data || []).length) throw new Error('uploaded files: ' + again.data.length + ' could not be removed (storage refused)');
+    }
+
+    // his name, mobile and email saved on the one-time code he used
+    var iv = await window._sb.from('application_invites').update({ driver_name:null, mobile:null, email:null, driver_id:null }).eq('driver_id', id);
+    if(iv.error && !/application_invites|schema cache|does not exist|42P01|PGRST205/i.test(String(iv.error.message || '') + String(iv.error.code || ''))){
+      throw new Error('his saved code details: ' + iv.error.message);
+    }
+
+    var dd = await window._sb.from('drivers').delete().eq('id', id).select('id');
+    if(dd.error) throw new Error('the application: ' + dd.error.message);
+    if(!dd.data || !dd.data.length) throw new Error('the application was not removed (the database refused without an error: check delete permission)');
+  }
+
+  async function go(){
+    if(rj.busy || !rj.id) return;
+    var err = $('rj_err'); err.textContent = '';
+    var reason = $('rj_reason').value.trim();
+    if(!rj.emailed && reason.length < 5){ err.textContent = 'Type the reason first. He will read it word for word.'; $('rj_reason').focus(); return; }
+    if(!confirm(rj.emailed
+        ? 'Permanently delete the application from ' + rj.name + '?\n\nThis cannot be undone.'
+        : 'Email ' + rj.name + ' the reason, then permanently delete their application, documents and photos?\n\nThis cannot be undone.')) return;
+    var id = rj.id, name = rj.name, to = rj.email;
+    setBusy(true);
+    try{
+      if(!rj.emailed){
+        setBusy(true, 'Sending email…');
+        try{ await sendEmail(to, rj.first, reason); }
+        catch(e){
+          err.textContent = 'The email could not be sent, so NOTHING was deleted.\n' + e.message + '\nCheck your internet and try again.';
+          setBusy(false, 'Send email and delete application'); return;
+        }
+        rj.emailed = true; sentIds[id] = true;
+        // a note on his own record, so a second try never emails him twice
+        try{
+          var cur = await window._sb.from('drivers').select('notes').eq('id', id).maybeSingle();
+          var old = (cur.data && cur.data.notes) ? cur.data.notes + '\n' : '';
+          await window._sb.from('drivers').update({ notes: old + 'Rejection email sent ' + new Date().toLocaleDateString('en-AU') + ': ' + reason }).eq('id', id);
+        }catch(_){}
+      }
+      setBusy(true, 'Deleting…');
+      try{ await wipe(id); }
+      catch(e){
+        err.textContent = 'The email WAS sent, but deleting stopped:\n' + e.message + '\nNothing else was touched. Press the button again to finish deleting. The email will not be sent again.';
+        $('rj_done').style.display = 'block';
+        $('rj_done').textContent = 'The email with the reason has already been sent to ' + to + '. It will NOT be sent again.';
+        $('rj_reasonWrap').style.display = 'none';
+        setBusy(false, 'Finish deleting'); return;
+      }
+      rj.busy = false; rj.id = null;
+      $('rejectModal').classList.remove('open');
+      if(typeof closeDriverModal === 'function') closeDriverModal();
+      try{ await loadDrivers(); }catch(_){}
+      alert('Email sent to ' + to + '.\n\n' + name + '’s application, documents and uploaded photos have been deleted.');
+    } finally { if(rj.busy) setBusy(false); }
+  }
+
+  $('rj_reason').addEventListener('input', preview);
+  window.openRejectModal = openIt; window.rjClose = closeIt; window.rjGo = go;
+  // Both Reject buttons now do this. Approve and everything else are untouched.
+  window.quickReject = function(id){ return openIt(id); };
+  var _uds = window.updateDriverStatus;
+  window.updateDriverStatus = function(status){
+    if(status === 'Rejected') return openIt(viewingDriverId);
+    return _uds.apply(this, arguments);
+  };
+})();
 </script>
 
 </body></html>
