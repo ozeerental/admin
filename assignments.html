@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+l<!DOCTYPE html>
 <html lang="en">
 <head>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -265,6 +265,9 @@ tr:hover td{background:rgba(255,255,255,.03);}
 .ret-dist{font-size:.78rem;font-weight:700;margin-top:.2rem;}
 .ret-note{background:rgba(245,166,35,.07);border:1px solid rgba(245,166,35,.22);border-radius:6px;
   padding:.7rem .85rem;font-size:.8rem;color:rgba(255,255,255,.55);margin-top:.5rem;}
+.ce-chk{display:flex;gap:.6rem;align-items:flex-start;font-size:.85rem;color:rgba(255,255,255,.75);margin-top:.9rem;cursor:pointer;}
+.ce-chk input{margin-top:.2rem;accent-color:#F5A623;}
+.ce-ahead{background:rgba(96,165,250,.07);border:1px solid rgba(96,165,250,.25);border-radius:6px;padding:.8rem;}
 </style>
 </head>
 <body>
@@ -436,7 +439,7 @@ async function loadAssignments(){
       <td>${start.toLocaleDateString('en-AU')}</td>
       <td>${a.end_date ? new Date(a.end_date).toLocaleDateString('en-AU') : '—'}</td>
       <td>${days} days</td>
-      <td><span class="badge ${a.status==='Completed'?'badge-blue':'badge-red'}">${a.status}</span></td>
+      <td><span class="badge ${a.status==='Completed'?'badge-blue':'badge-red'}">${a.status}</span><br><button class="btn btn-sm btn-outline" style="margin-top:4px;" onclick="resendClosing('${a.id}')">&#9993; Email summary</button></td>
     </tr>`;
   }).join('');
 }
@@ -479,7 +482,7 @@ let _returnAssignment = null;
 
 async function endAssignment(id){
   const { data: asg } = await window._sb.from('car_assignments')
-      .select('*,cars(id,rego,make_model),drivers(first_name,last_name)')
+      .select('*,cars(id,rego,make_model),drivers(first_name,last_name,email)')
       .eq('id', id).single();
   if(!asg){ alert('Could not load that rental.'); return; }
   _returnAssignment = asg;
@@ -490,6 +493,8 @@ async function endAssignment(id){
       .select('reading_km').eq('assignment_id', id).eq('source','Handover').limit(1);
   if(hand && hand.length) startKm = Number(hand[0].reading_km);
   _returnAssignment._startKm = startKm;
+  const _wr = await window._sb.from('rent_weeks').select('id,week_start,amount_due,amount_paid,status').eq('assignment_id', id);
+  _returnAssignment._weeks = _wr.error ? null : (_wr.data || []);
 
   const nm = asg.drivers ? (asg.drivers.first_name + ' ' + asg.drivers.last_name) : 'Driver';
   const car = asg.cars ? (asg.cars.rego + ' — ' + asg.cars.make_model) : '';
@@ -511,6 +516,12 @@ async function endAssignment(id){
   updateFinalWeek();
   toggleBondAmount();
 
+  document.getElementById('ret_first_paid').value = 'no';
+  document.getElementById('ret_first_amt').value = '';
+  document.getElementById('ret_ahead').value = 'keep';
+  document.getElementById('ret_bond_reason').value = '';
+  updateReturnExtras();
+  ceEmailHint();
   document.getElementById('returnModal').classList.add('open');
 }
 
@@ -522,6 +533,7 @@ function closeReturnModal(){
 function toggleBondAmount(){
   const v = document.getElementById('ret_bond').value;
   document.getElementById('bondAmtWrap').style.display = (v === 'No') ? 'none' : '';
+  const _brw = document.getElementById('bondReasonWrap'); if(_brw) _brw.style.display = (v === 'Yes') ? 'none' : '';
 }
 
 function calcReturnDistance(){
@@ -585,14 +597,23 @@ function mondayISO(dateStr){
   return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
 }
 
-async function saveReturn(){
+async function _saveReturnCore(){
   if(!_returnAssignment) return;
   const id = _returnAssignment.id;
+  const _asg = _returnAssignment;
   const carId = _returnAssignment.car_id;
   const endDate = document.getElementById('ret_date').value || todayISO();
   const odo = parseFloat(document.getElementById('ret_odo').value);
   const bondChoice = document.getElementById('ret_bond').value;
   const bondAmt = parseFloat(document.getElementById('ret_bond_amt').value);
+  const firstOn = document.getElementById('ret_firstWrap').style.display !== 'none' && !_asg._firstPaid;
+  const firstChoice = firstOn ? document.getElementById('ret_first_paid').value : 'no';
+  const firstAmt = document.getElementById('ret_first_amt').value;
+  const aheadAction = _retAheadShown ? document.getElementById('ret_ahead').value : 'keep';
+  const sendMail = document.getElementById('ret_send_email').checked;
+  const bondReason = bondChoice !== 'Yes' ? document.getElementById('ret_bond_reason').value.trim() : '';
+  if(firstChoice === 'part' && !(parseFloat(firstAmt) > 0)){ alert('Enter how much of the starting days was paid, or choose "Not paid yet".'); return; }
+  if(aheadAction === 'refund' && !confirm('Refund the rent paid in advance?\n\nThose weeks and their income will be removed from the Rent Tracker and Car Finance. Remember to send the driver the money.')) return;
 
   if(!isNaN(odo) && _returnAssignment._startKm != null && odo < _returnAssignment._startKm){
     if(!confirm('The odometer reading is lower than it was at handover.\n\nSave it anyway?')) return;
@@ -656,7 +677,7 @@ async function saveReturn(){
     if(clearable.length){
       await window._sb.from('rent_weeks').delete().in('id', clearable.map(w => w.id));
     }
-    if(keepers > 0){
+    if(keepers > 0 && !_retAheadShown){
       alert('Rental closed.\n\n' + keepers + (keepers === 1 ? ' week' : ' weeks')
           + ' dated after the return still has money recorded against it, so '
           + 'nothing was removed there. Please check it in the Rent Tracker.');
@@ -664,6 +685,22 @@ async function saveReturn(){
   } catch(e){
     alert('The rental was closed, but the final week could not be settled:\n\n'
         + e.message + '\n\nPlease check the Rent Tracker.');
+  }
+
+  // ── Starting days: was the first week's rent paid? ──
+  try{
+    await ceSettleFirstWeek(id, _asg, firstChoice, firstAmt);
+  } catch(e){
+    alert('The rental was closed, but the starting-days payment could not be saved:\n\n' + e.message + '\n\nPlease record it in the Rent Tracker.');
+  }
+
+  // ── Rent paid ahead for weeks after the return ──
+  let aheadRefund = 0;
+  try{
+    const ah = await ceHandleAhead(id, endDate, aheadAction);
+    if(ah && ah.refunded) aheadRefund = ah.total;
+  } catch(e){
+    alert('The rental was closed, but the advance rent could not be removed:\n\n' + e.message + '\n\nPlease check the Rent Tracker.');
   }
 
   // Log the return odometer reading against this rental
@@ -685,8 +722,30 @@ async function saveReturn(){
     if(cs.error) alert('Rental ended, but the car status could not be updated: ' + cs.error.message + '\n\nPlease set it to Available in Car Management.');
   }
 
+  // ── Closing email. A failure here never undoes the return. ──
+  let mailMsg = '';
+  if(sendMail){
+    try{
+      const m = await ceSendClosing(id, { reason: bondReason, aheadRefund: aheadRefund });
+      if(m.sent){
+        mailMsg = 'Closing email sent to ' + m.to + '.\n\nRent paid ' + ceMoney(m.f.applied) + ' of ' + ceMoney(m.f.due)
+                + ' · outstanding ' + ceMoney(m.f.outstanding)
+                + (m.f.credit + aheadRefund > 0 ? ' · credit ' + ceMoney(m.f.credit + aheadRefund) : '') + '.';
+      } else if(m.skipped === 'noemail'){
+        mailMsg = 'No closing email was sent: this driver has no email address on file.';
+      } else if(m.skipped === 'incomplete'){
+        mailMsg = 'No closing email was sent: ' + m.missing + (m.missing === 1 ? ' week has' : ' weeks have') + ' no rent record yet, so the figures would be wrong.\n\nOpen the Rent Tracker once, then use "✉ Email summary" in the history list.';
+      } else {
+        mailMsg = 'No closing email was sent.';
+      }
+    } catch(e){
+      mailMsg = 'The closing email could not be sent: ' + e.message + '\n\nUse "✉ Email summary" in the history list to try again.';
+    }
+  }
+
   closeReturnModal();
   loadAssignments();
+  if(mailMsg) alert('Rental ended.\n\n' + mailMsg);
 }
 
 async function openAssignModal(){
@@ -911,7 +970,7 @@ async function signOut() {
       <div class="form-row">
         <div class="form-group">
           <label class="form-label">Date Returned</label>
-          <input type="date" class="form-input" id="ret_date" onchange="updateFinalWeek()">
+          <input type="date" class="form-input" id="ret_date" onchange="updateFinalWeek();updateReturnExtras()">
         </div>
         <div class="form-group">
           <label class="form-label">Odometer Now (km)</label>
@@ -930,6 +989,28 @@ async function signOut() {
         <div class="ret-hint" style="margin-top:.35rem;">
           Worked out by the day. Type over it if you agreed something different.
         </div>
+      </div>
+
+      <!-- Were the starting days paid? Only shown while that week is not marked paid. -->
+      <div class="form-group" id="ret_firstWrap" style="display:none;">
+        <label class="form-label">Starting Days — Was the First Week's Rent Paid?</label>
+        <div id="ret_firstNote" class="ret-hint" style="margin-bottom:.5rem;"></div>
+        <select class="form-select" id="ret_first_paid" onchange="ceFirstChanged()">
+          <option value="no">Not paid yet</option>
+          <option value="full">Yes — paid in full</option>
+          <option value="part">Part paid</option>
+        </select>
+        <input type="number" class="form-input" id="ret_first_amt" step="0.01" min="0" placeholder="Total paid so far for this week ($)" style="display:none;margin-top:.5rem;">
+      </div>
+
+      <!-- Shown when the driver has paid rent for weeks after the return date. -->
+      <div class="form-group ce-ahead" id="ret_aheadWrap" style="display:none;">
+        <label class="form-label">Rent Paid in Advance — After the Return Date</label>
+        <div id="ret_aheadNote" class="ret-hint" style="margin-bottom:.5rem;"></div>
+        <select class="form-select" id="ret_ahead">
+          <option value="keep">Leave it as it is — I will sort it out myself</option>
+          <option value="refund">Refund it to the driver — remove those weeks and that income</option>
+        </select>
       </div>
 
       <div class="form-group">
@@ -956,6 +1037,11 @@ async function signOut() {
         </div>
       </div>
 
+      <div class="form-group" id="bondReasonWrap" style="display:none;">
+        <label class="form-label">Reason the bond is not returned in full (shown to the driver)</label>
+        <textarea class="form-textarea" id="ret_bond_reason" rows="2" placeholder="e.g. Damage to the rear bumper — repair invoice to follow"></textarea>
+      </div>
+
       <div class="form-group">
         <label class="form-label">Damage or Issues</label>
         <textarea class="form-textarea" id="ret_damages" rows="2" placeholder="Any damage, missing items or faults — leave blank if none"></textarea>
@@ -966,12 +1052,308 @@ async function signOut() {
         <textarea class="form-textarea" id="ret_comments" rows="2" placeholder="Anything else worth recording about this return"></textarea>
       </div>
 
+      <label class="ce-chk"><input type="checkbox" id="ret_send_email" checked> Email the driver a closing summary — dates, rent paid and outstanding, bond, tolls &amp; fines reminder</label>
+      <div class="ret-hint" id="ret_email_hint"></div>
+
       <div class="ret-note">Saving this ends the rental and puts the car back on the website as available.</div>
     </div>
     <div class="modal-foot">
       <button class="btn btn-outline" onclick="closeReturnModal()">Cancel</button>
-      <button class="btn btn-gold" onclick="saveReturn()">Save &amp; End Rental</button>
+      <button class="btn btn-gold" id="ret_save" onclick="saveReturn()">Save &amp; End Rental</button>
     </div>
   </div>
 </div>
+<script>
+// ═══════════════════════════════════════════════════════════════
+//  CLOSING A RENTAL
+//   1. asks whether the starting (handover) days were paid
+//   2. deals with rent the driver paid ahead of a return date
+//   3. emails the driver a closing summary
+//  Added on top of the return form; everything above it works as before.
+// ═══════════════════════════════════════════════════════════════
+var CE_EMAIL = 'admin@ozeerentals.com.au', CE_SITE = 'ozeerentals.com.au';
+var _returnBusy = false, _retAheadShown = false;
+
+function ceEsc(s){ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+function ceR2(n){ return Math.round(Number(n || 0) * 100) / 100; }
+function ceMoney(n){ var r = ceR2(n); return '$' + r.toLocaleString('en-AU', { minimumFractionDigits: Number.isInteger(r) ? 0 : 2, maximumFractionDigits: 2 }); }
+function ceDate(iso){ return iso ? new Date(iso + 'T00:00:00').toLocaleDateString('en-AU', { day:'numeric', month:'long', year:'numeric' }) : '—'; }
+function ceShort(iso){ return new Date(iso + 'T00:00:00').toLocaleDateString('en-AU', { weekday:'short', day:'numeric', month:'short' }); }
+function ceDuration(a, b){
+  var d = Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 86400000) + 1;   // both days count
+  if(!(d > 0)) return '';
+  var w = Math.floor(d / 7), r = d % 7, p = [];
+  if(w) p.push(w + (w === 1 ? ' week' : ' weeks'));
+  if(r) p.push(r + (r === 1 ? ' day' : ' days'));
+  return p.join(' and ') + (w && r ? ' (' + d + ' days)' : '');
+}
+
+// ── The money, worked out from the weekly records ──────────────
+// Rent charged / paid / outstanding only count weeks up to the return week.
+// Money paid for weeks after the return, or over a week's amount, is "credit".
+// `missing` lists weeks from the first to the return week that have no record at all.
+function ceFigures(asg, weeks, endISO){
+  var finalMon = mondayISO(endISO), firstMon = mondayISO(asg.start_date);
+  var due = 0, applied = 0, outstanding = 0, overpaid = 0, aheadPaid = 0, have = {};
+  (weeks || []).forEach(function(w){
+    have[w.week_start] = 1;
+    var d = Number(w.amount_due || 0), p = Number(w.amount_paid || 0);
+    if(w.week_start <= finalMon){ due += d; applied += Math.min(p, d); outstanding += Math.max(0, d - p); overpaid += Math.max(0, p - d); }
+    else if(p > 0){ aheadPaid += p; }
+  });
+  var missing = [], cur = new Date(firstMon + 'T00:00:00'), guard = 0;
+  while(localISO(cur) <= finalMon && guard++ < 700){
+    var k = localISO(cur); if(!have[k]) missing.push(k);
+    cur.setDate(cur.getDate() + 7);
+  }
+  outstanding = ceR2(outstanding); if(outstanding < 0.01) outstanding = 0;
+  return { due: ceR2(due), applied: ceR2(applied), outstanding: outstanding,
+           credit: ceR2(overpaid + aheadPaid), missing: missing };
+}
+
+// ── What to tell the driver about the bond ─────────────────────
+function ceBondText(asg, reason){
+  var amt = Number(asg.bond_amount || 0), choice = asg.bond_returned || 'No';
+  var hasBond = !!asg.bond_paid || choice !== 'No';
+  if(!hasBond || !(amt > 0)) return 'No bond was paid for this rental, so there is no bond to return.';
+  var ret = choice === 'No' ? 0 : (asg.bond_returned_amount != null && asg.bond_returned_amount !== '' ? Number(asg.bond_returned_amount) : amt);
+  ret = Math.min(ceR2(ret), amt);
+  var kept = ceR2(amt - ret);
+  var why = reason ? ' Reason: ' + ceEsc(reason).replace(/\r?\n/g, '<br>')
+                   : ' If you would like to know why, just reply to this email and we will explain.';
+  if(kept < 0.01) return 'Your bond of ' + ceMoney(amt) + ' is <strong>returned to you in full</strong>.';
+  if(ret <= 0)   return 'Your bond of ' + ceMoney(amt) + ' is <strong>not being returned</strong>.' + why;
+  return 'Your bond was ' + ceMoney(amt) + '. We are returning <strong>' + ceMoney(ret) + '</strong> and keeping ' + ceMoney(kept) + '.' + why;
+}
+
+function ceEmailHtml(o){
+  var f = o.f, row = function(label, val, strong, color){
+    return '<tr><td style="padding:9px 12px;border-bottom:1px solid #eee;color:#777;font-size:13px;width:42%;">' + label + '</td>'
+         + '<td style="padding:9px 12px;border-bottom:1px solid #eee;color:' + (color || '#070b12') + ';font-size:14px;' + (strong ? 'font-weight:700;' : '') + '">' + val + '</td></tr>';
+  };
+  var credit = ceR2(f.credit + (o.aheadRefund || 0));
+  var rows = row('Vehicle', ceEsc(o.car) + (o.rego ? ' · ' + ceEsc(o.rego) : ''))
+           + row('Rental started', ceDate(o.start))
+           + row('Rental ended', ceDate(o.end))
+           + (o.duration ? row('Rental duration', ceEsc(o.duration)) : '')
+           + row('Weekly rent', ceMoney(o.rate))
+           + row('Total rent charged', ceMoney(f.due))
+           + row('Rent paid', ceMoney(f.applied), true, '#16803d')
+           + row('Rent outstanding', f.outstanding > 0 ? ceMoney(f.outstanding) : 'Nil — all rent paid', true, f.outstanding > 0 ? '#be2a2a' : '#16803d')
+           + (credit > 0 ? row('Paid ahead / credit', ceMoney(credit), true, '#16803d') : '');
+
+  var block = function(color, title, body){
+    return '<div style="background:#f8f8f8;border-left:4px solid ' + color + ';padding:14px 16px;margin-top:16px;">'
+         + '<div style="font-size:12px;color:#888;text-transform:uppercase;letter-spacing:1px;">' + title + '</div>'
+         + '<div style="margin-top:6px;color:#070b12;">' + body + '</div></div>';
+  };
+
+  var out = '<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;">'
+    + '<div style="background:#070b12;padding:24px;text-align:center;">'
+    + '<h1 style="color:#f8b400;margin:0;font-size:26px;">OZEE RENTALS</h1>'
+    + '<p style="color:#fff;margin:4px 0 0;font-size:13px;">Newcastle NSW Car Rentals</p></div>'
+    + '<div style="padding:28px;background:#fff;color:#333;font-size:15px;line-height:1.55;">'
+    + '<p>Hi' + (o.first ? ' ' + ceEsc(o.first) : '') + ',</p>'
+    + '<p>Thank you for renting with Ozee Rentals. Your rental has now ended, and here is a summary for your records.</p>'
+    + '<table style="width:100%;border-collapse:collapse;border:1px solid #eee;margin-top:8px;">' + rows + '</table>'
+    + '<p style="font-size:12px;color:#888;margin-top:6px;">Rent for your first and last week is charged by the day.</p>';
+
+  if(f.outstanding > 0){
+    out += block('#be2a2a', 'Rent still to pay',
+      'You still owe <strong>' + ceMoney(f.outstanding) + '</strong>. Please pay it as soon as you can. If you believe you have already paid it, reply to this email with your payment receipt and we will check.');
+  }
+  if(credit > 0){
+    out += block('#16803d', 'Rent paid ahead',
+      'You paid <strong>' + ceMoney(credit) + '</strong> more than the rent for your rental period. '
+      + (o.aheadRefund > 0 ? 'This will be refunded to you.' : 'We will be in touch to arrange this.'));
+  }
+  out += block('#f8b400', 'Your bond', o.bondHtml);
+  out += block('#f8b400', 'Tolls, fines and offences',
+      'You remain responsible for all tolls, fines, parking tickets and any other offences or charges that happened while the vehicle was in your care (' + ceDate(o.start) + ' to ' + ceDate(o.end) + '). '
+    + 'This applies even if the notice reaches us after your rental has ended. If we receive one for that period, we will pass it on to you.');
+  out += '<p style="margin-top:20px;">Thank you for choosing Ozee Rentals. We hope the car served you well. '
+    + 'If you were happy with our service, we would really appreciate it if you told your friends and family about us, and we would love to have you back in the future.</p>'
+    + '<p>Any questions? Just reply to this email, or write to ' + CE_EMAIL + '.</p>'
+    + '<p style="margin-top:24px;">Kind regards,<br><strong>Ozee Rentals Team</strong></p></div>'
+    + '<div style="background:#070b12;padding:16px;text-align:center;color:rgba(255,255,255,.5);font-size:11px;">'
+    + 'Ozee Rentals Pty Ltd · ABN 71 694 905 667 · 17A Drift St, West Wallsend, Newcastle NSW 2286 · ' + CE_SITE + '</div></div>';
+  return out;
+}
+
+async function ceSend(to, subject, html){
+  var res = await fetch('https://' + PROJ + '.supabase.co/functions/v1/send-driver-email', {
+    method: 'POST', keepalive: true,
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + window._sb.supabaseKey, 'apikey': window._sb.supabaseKey },
+    body: JSON.stringify({ to: to, subject: subject, html: html })
+  });
+  var data = {};
+  try{ data = await res.json(); }catch(_){}
+  if(!res.ok || data.error) throw new Error(data.error || ('The email could not be sent (' + res.status + ').'));
+}
+
+// Reads the rental fresh from the database, so the email always shows what is
+// really recorded. Never sends if the weekly records are incomplete.
+async function ceSendClosing(id, opts){
+  opts = opts || {};
+  var r = await window._sb.from('car_assignments').select('*,cars(rego,make_model),drivers(first_name,last_name,email)').eq('id', id).single();
+  var asg = r.data;
+  if(!asg) throw new Error('Could not load the rental.');
+  var to = asg.drivers && asg.drivers.email ? String(asg.drivers.email).trim() : '';
+  if(!to) return { skipped: 'noemail' };
+  if(!asg.end_date) return { skipped: 'noend' };
+  var wr = await window._sb.from('rent_weeks').select('week_start,amount_due,amount_paid,status').eq('assignment_id', id);
+  if(wr.error) throw new Error(wr.error.message);
+  var f = ceFigures(asg, wr.data || [], asg.end_date);
+  if(f.missing.length) return { skipped: 'incomplete', missing: f.missing.length };
+  var html = ceEmailHtml({
+    first: asg.drivers.first_name, car: asg.cars ? asg.cars.make_model : '', rego: asg.cars ? asg.cars.rego : '',
+    start: asg.start_date, end: asg.end_date, duration: ceDuration(asg.start_date, asg.end_date), rate: asg.weekly_rate,
+    f: f, bondHtml: ceBondText(asg, opts.reason || ''), aheadRefund: opts.aheadRefund || 0
+  });
+  await ceSend(to, 'Your Ozee Rentals rental summary', html);
+  var stamp = 'Closing email sent ' + new Date().toLocaleDateString('en-AU') + ' to ' + to;
+  var n = await window._sb.from('car_assignments').update({ notes: (asg.notes ? asg.notes + '\n' : '') + stamp }).eq('id', id).select('id');
+  return { sent: true, to: to, f: f, noted: !n.error && !!n.data && n.data.length === 1 };
+}
+
+// ✉ button in the history list: send (or send again) the closing email
+async function resendClosing(id){
+  var r = await window._sb.from('car_assignments').select('bond_amount,bond_paid,bond_returned,bond_returned_amount,drivers(first_name,last_name,email)').eq('id', id).single();
+  var a = r.data;
+  if(!a){ alert('Could not load that rental.'); return; }
+  var em = a.drivers && a.drivers.email ? a.drivers.email : '';
+  if(!em){ alert('This driver has no email address on file.'); return; }
+  if(!confirm('Email the closing summary to ' + a.drivers.first_name + ' ' + a.drivers.last_name + ' at ' + em + '?')) return;
+  var reason = '';
+  if(a.bond_returned && a.bond_returned !== 'Yes' && Number(a.bond_amount || 0) > 0){
+    reason = prompt('The bond is not being returned in full. Reason to show the driver (optional):') || '';
+  }
+  try{
+    var m = await ceSendClosing(id, { reason: reason.trim() });
+    if(m.sent) alert('Sent to ' + m.to + '.\n\nRent paid ' + ceMoney(m.f.applied) + ' · outstanding ' + ceMoney(m.f.outstanding) + '.');
+    else if(m.skipped === 'incomplete') alert('Not sent: ' + m.missing + ' week' + (m.missing === 1 ? '' : 's') + ' of this rental have no rent record. Open the Rent Tracker (Past tab) first, so the figures are complete.');
+    else alert('Not sent: ' + (m.skipped === 'noemail' ? 'no email address on file.' : 'the rental has no end date.'));
+  }catch(e){ alert('The email could not be sent: ' + e.message); }
+}
+
+// ── Return form: starting days ─────────────────────────────────
+function toggleFirstPart(){
+  var v = document.getElementById('ret_first_paid').value;
+  document.getElementById('ret_first_amt').style.display = v === 'part' ? '' : 'none';
+}
+function ceFirstChanged(){ if(_returnAssignment) _returnAssignment._firstTouched = true; toggleFirstPart(); }
+function ceFirstRow(){
+  var a = _returnAssignment; if(!a || !a._weeks) return null;
+  var fm = mondayISO(a.start_date);
+  return a._weeks.find(function(w){ return w.week_start === fm; }) || null;
+}
+function ceUpdateFirst(){
+  var wrap = document.getElementById('ret_firstWrap'); if(!wrap) return;
+  var a = _returnAssignment, row = ceFirstRow();
+  if(!a || !row){ wrap.style.display = 'none'; return; }
+  var due = Number(row.amount_due), paid = Number(row.amount_paid || 0);
+  var days = 7 - dayIndex(a.start_date);
+  var sel = document.getElementById('ret_first_paid'), amt = document.getElementById('ret_first_amt');
+  var note = document.getElementById('ret_firstNote');
+  var head = (days < 7 ? 'Starting days: ' + ceShort(a.start_date) + ' to Sunday (' + days + (days === 1 ? ' day' : ' days') + ')' : 'First week')
+           + ' · ' + ceMoney(due);
+  wrap.style.display = '';
+  if(row.status === 'Paid'){
+    note.innerHTML = head + ' · <span style="color:#4ade80;font-weight:700;">already marked paid ✓</span>';
+    sel.style.display = 'none'; amt.style.display = 'none';
+    a._firstPaid = true;
+    return;
+  }
+  a._firstPaid = false;
+  sel.style.display = '';
+  note.textContent = head + (paid > 0 ? ' · ' + ceMoney(paid) + ' paid so far' : '') + ' · not marked paid yet';
+  amt.max = due;
+  if(!a._firstTouched){ sel.value = row.status === 'Partial' ? 'part' : 'no'; amt.value = paid > 0 ? paid : ''; }
+  toggleFirstPart();
+}
+
+// ── Return form: rent paid for weeks after the return date ─────
+function ceAheadRows(){
+  var a = _returnAssignment; if(!a || !a._weeks) return [];
+  var endDate = document.getElementById('ret_date').value; if(!endDate) return [];
+  var fin = mondayISO(endDate);
+  return a._weeks.filter(function(w){ return w.week_start > fin && Number(w.amount_paid || 0) > 0; });
+}
+function ceUpdateAhead(){
+  var wrap = document.getElementById('ret_aheadWrap'); if(!wrap) return;
+  var rows = ceAheadRows();
+  _retAheadShown = rows.length > 0;
+  if(!rows.length){ wrap.style.display = 'none'; return; }
+  var total = rows.reduce(function(s, w){ return s + Number(w.amount_paid); }, 0);
+  document.getElementById('ret_aheadNote').textContent =
+    'This driver paid ' + ceMoney(total) + ' in advance for ' + rows.length + (rows.length === 1 ? ' week' : ' weeks')
+    + ' that start after the return date (' + rows.map(function(w){ return ceShort(w.week_start); }).join(', ') + ').';
+  wrap.style.display = '';
+}
+function ceEmailHint(){
+  var a = _returnAssignment, box = document.getElementById('ret_send_email'), h = document.getElementById('ret_email_hint');
+  if(!box || !h || !a) return;
+  var em = a.drivers && a.drivers.email ? String(a.drivers.email).trim() : '';
+  box.disabled = !em; box.checked = !!em;
+  h.textContent = em ? 'Will be sent to ' + em : 'This driver has no email address on file, so no email can be sent.';
+}
+function updateReturnExtras(){ ceUpdateFirst(); ceUpdateAhead(); }
+
+// ── Saving ─────────────────────────────────────────────────────
+// Was the starting week paid? Same bookkeeping as the Rent Tracker: the week and
+// its Car Finance income record always change together, and a refusal by the
+// database is caught instead of being ignored.
+async function ceSettleFirstWeek(asgId, asg, choice, amount){
+  if(choice !== 'full' && choice !== 'part') return null;
+  var fm = mondayISO(asg.start_date);
+  var r = await window._sb.from('rent_weeks').select('id,week_start,amount_due,amount_paid,status,paid_date').eq('assignment_id', asgId).eq('week_start', fm);
+  if(r.error) throw new Error(r.error.message);
+  var row = (r.data || [])[0];
+  if(!row) throw new Error('The starting week has no rent record yet. Open the Rent Tracker once, then try again.');
+  var due = Number(row.amount_due);
+  var paid = choice === 'full' ? due : Math.max(0, Math.min(Number(amount) || 0, due));
+  if(!(paid > 0) || Math.abs(paid - Number(row.amount_paid || 0)) < 0.005) return null;
+  var status = (due - paid) < 0.01 ? 'Paid' : 'Partial', today = todayISO();
+  var u = await window._sb.from('rent_weeks').update({ status: status, amount_paid: paid, paid_date: today }).eq('id', row.id).select('id');
+  if(u.error || !u.data || u.data.length !== 1) throw new Error('The database refused to update the starting week.');
+  var name = asg.drivers ? asg.drivers.first_name + ' ' + asg.drivers.last_name : null;
+  var d = await window._sb.from('rent_payments').delete().eq('rent_week_id', row.id);
+  var i = d.error ? d : await window._sb.from('rent_payments').insert({
+    car_id: asg.car_id, driver_name: name, amount: paid, payment_date: today,
+    note: (status === 'Partial' ? 'Part payment — week of ' : 'Weekly rent — week of ') + row.week_start, rent_week_id: row.id }).select('id');
+  if(i.error || !i.data || i.data.length !== 1){
+    // put the week back as it was, so Car Finance cannot drift
+    await window._sb.from('rent_weeks').update({ status: row.status, amount_paid: row.amount_paid, paid_date: row.paid_date || null }).eq('id', row.id);
+    throw new Error('The payment could not be recorded in Car Finance' + (i.error ? ': ' + i.error.message : '.'));
+  }
+  return { paid: paid, status: status };
+}
+
+// Rent paid for weeks after the return: refund it (remove those weeks and the
+// income) or leave it exactly as it is.
+async function ceHandleAhead(asgId, endISO, action){
+  var fin = mondayISO(endISO);
+  var r = await window._sb.from('rent_weeks').select('id,week_start,amount_paid').eq('assignment_id', asgId).gt('week_start', fin);
+  if(r.error) throw new Error(r.error.message);
+  var rows = (r.data || []).filter(function(w){ return Number(w.amount_paid || 0) > 0; });
+  if(!rows.length) return null;
+  var total = rows.reduce(function(s, w){ return s + Number(w.amount_paid); }, 0);
+  if(action !== 'refund') return { total: total, refunded: false };
+  var ids = rows.map(function(w){ return w.id; });
+  var p = await window._sb.from('rent_payments').delete().in('rent_week_id', ids);
+  if(p.error) throw new Error(p.error.message);
+  var d = await window._sb.from('rent_weeks').delete().in('id', ids).select('id');
+  if(d.error || !d.data || d.data.length !== ids.length) throw new Error('The database refused to remove the advance weeks.');
+  return { total: total, refunded: true };
+}
+
+async function saveReturn(){
+  if(_returnBusy || !_returnAssignment) return;
+  _returnBusy = true;
+  var btn = document.getElementById('ret_save');
+  if(btn){ btn.disabled = true; btn.textContent = 'Saving…'; }
+  try{ await _saveReturnCore(); }
+  finally{ _returnBusy = false; if(btn){ btn.disabled = false; btn.textContent = 'Save & End Rental'; } }
+}
+</script>
 </body></html>
