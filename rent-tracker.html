@@ -213,6 +213,30 @@ body{font-family:"Barlow",sans-serif;background:#04090F;color:#fff;min-height:10
   .wk-btns{width:100%;}
   .wk-btns .btn{flex:1;}
 }
+/* ── Rent received in advance ── */
+.inv-bar{gap:.5rem;flex-wrap:wrap;}
+.btn-adv{background:transparent;border:1px solid rgba(96,165,250,.5);color:#60a5fa;
+  font-size:.74rem;font-weight:700;text-transform:uppercase;letter-spacing:.6px;
+  padding:.35rem .8rem;border-radius:6px;cursor:pointer;transition:.15s;}
+.btn-adv:hover{background:rgba(96,165,250,.12);border-color:#60a5fa;}
+.adv-tag{background:rgba(96,165,250,.12);border:1px solid rgba(96,165,250,.35);color:#60a5fa;
+  font-size:.68rem;font-weight:800;text-transform:uppercase;letter-spacing:.5px;
+  padding:.2rem .55rem;border-radius:4px;white-space:nowrap;}
+.adv-quick{display:flex;gap:.45rem;flex-wrap:wrap;margin-bottom:1rem;}
+.adv-quick button{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.16);color:#fff;
+  font-size:.8rem;font-weight:700;padding:.45rem .8rem;border-radius:6px;cursor:pointer;}
+.adv-quick button:hover{border-color:#60a5fa;color:#60a5fa;}
+.adv-plan{margin-top:1rem;max-height:34vh;overflow-y:auto;}
+.adv-line{display:flex;justify-content:space-between;gap:.8rem;padding:.5rem 0;
+  border-bottom:1px solid rgba(255,255,255,.07);font-size:.84rem;color:rgba(255,255,255,.75);}
+.adv-line b{color:#fff;white-space:nowrap;}
+.adv-line .ok{color:#4ade80;} .adv-line .part{color:#fbbf24;}
+.adv-warn{background:rgba(248,113,113,.1);border:1px solid rgba(248,113,113,.3);color:#f87171;
+  font-size:.8rem;padding:.6rem .8rem;border-radius:6px;margin-top:.8rem;}
+#advAmount{width:100%;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.16);
+  color:#fff;font-family:"Barlow",sans-serif;font-size:1.25rem;font-weight:700;
+  padding:.75rem .9rem .75rem 2.1rem;border-radius:6px;}
+#advAmount:focus{outline:none;border-color:#F5A623;background:rgba(245,166,35,.06);}
 </style>
 </head>
 <body>
@@ -463,7 +487,9 @@ function renderList(thisMonday){
   const list = document.getElementById('driverList');
   const cardHtml = a => {
     const weeks = weeksByAssignment[a.id] || [];
-    const unpaid = weeks.filter(w => w.status !== 'Paid');
+    const endMon = (a.status !== 'Active' && a.end_date) ? toISO(mondayOf(a.end_date)) : null;
+    const unpaid = weeks.filter(w => w.status !== 'Paid' && w.week_start <= thisMonday && (!endMon || w.week_start <= endMon));
+    const aheadPaid = weeks.filter(w => w.week_start > thisMonday).reduce((s,w) => s + Number(w.amount_paid||0), 0);
     const owed = unpaid.reduce((s,w) => s + (Number(w.amount_due) - Number(w.amount_paid||0)), 0);
     const thisWeek = weeks.find(w => w.week_start === thisMonday);
     const thisStatus = thisWeek ? thisWeek.status : 'Unpaid';
@@ -515,6 +541,7 @@ function renderList(thisMonday){
             <div class="d-car">${carInfo}</div>
           </div>
           ${(unpaid.length>1 || unpaid.some(w => w.week_start < thisMonday)) ? `<span class="overdue-tag">${unpaid.length} week${unpaid.length===1?'':'s'} overdue — ${money(owed)}</span>` : ''}
+          ${aheadPaid > 0 ? `<span class="adv-tag">Paid ahead ${money(aheadPaid)}</span>` : ''}
         </div>
         <div class="d-right">
           <span class="d-week-status ${stClass}">This week: ${thisStatus}</span>
@@ -522,7 +549,7 @@ function renderList(thisMonday){
         </div>
       </div>
       <div class="d-body">
-        <div class="inv-bar"><button class="btn-inv" onclick="openInvoice('${a.id}')">Invoice for driver</button></div>
+        <div class="inv-bar"><button class="btn-adv" onclick="advOpen('${a.id}')">Rent received in advance</button><button class="btn-inv" onclick="openInvoice('${a.id}')">Invoice for driver</button></div>
         ${weeks.slice().reverse().map(w => weekRow(a, w)).join('')}
       </div>
     </div>`;
@@ -537,7 +564,7 @@ function renderList(thisMonday){
   const rankOf = a => {
     const weeks = weeksByAssignment[a.id] || [];
     if(a.status !== 'Active'){
-      const owed = weeks.filter(w => w.status !== 'Paid').reduce((s,w) => s + (Number(w.amount_due) - Number(w.amount_paid||0)), 0);
+      const owed = weeks.filter(w => w.status !== 'Paid' && (!a.end_date || w.week_start <= toISO(mondayOf(a.end_date)))).reduce((s,w) => s + (Number(w.amount_due) - Number(w.amount_paid||0)), 0);
       return owed > 0 ? 4 : 5;
     }
     if(weeks.some(w => w.week_start < thisMonday && w.status !== 'Paid')) return 0;
@@ -598,6 +625,10 @@ function weekRow(assignment, w){
 
   const remainTag = remaining > 0 && paid > 0
     ? `<span class="remain-tag">${money(remaining)} remaining</span>` : '';
+  const _thisMon = toISO(mondayOf(toISO(new Date())));
+  const _endMon  = (assignment.status !== 'Active' && assignment.end_date) ? toISO(mondayOf(assignment.end_date)) : null;
+  const advTag = (paid > 0 && _endMon && w.week_start > _endMon) ? '<span class="adv-tag">Paid after return</span>'
+               : (paid > 0 && w.week_start > _thisMon) ? '<span class="adv-tag">Paid in advance</span>' : '';
 
   let buttons;
   if(w.status === 'Paid'){
@@ -614,7 +645,7 @@ function weekRow(assignment, w){
     <div class="week-left">
       <span class="week-date">Week of ${label}</span>
       <span class="week-amt ${stClass}">${amtText}</span>
-      ${remainTag}
+      ${remainTag}${advTag}
     </div>
     ${buttons}
   </div>`;
@@ -635,6 +666,8 @@ async function applyPayment(weekId, assignmentId, totalPaid){
   const due = Number(week.amount_due);
   const amt = Math.max(0, Math.min(totalPaid, due));
   const today = toISO(new Date());
+  // A week that has not started yet is counted in that week, not on the day the money arrived.
+  const payDate = week.week_start > toISO(mondayOf(today)) ? week.week_start : today;
 
   // Treat anything within a cent of the full amount as fully paid, so
   // rounding never leaves a week stuck showing 'Partial · $0 remaining'.
@@ -655,7 +688,7 @@ async function applyPayment(weekId, assignmentId, totalPaid){
       car_id: assignment.car_id,
       driver_name: driverName,
       amount: amt,
-      payment_date: today,
+      payment_date: payDate,
       note: (status==='Partial' ? 'Part payment — week of ' : 'Weekly rent — week of ') + week.week_start,
       rent_week_id: weekId
     });
@@ -1210,6 +1243,188 @@ async function buildInvoicePDF(d, mode){
   }
 }
 
+// ═══════════════════════════════════════════════════════════
+//  RENT RECEIVED IN ADVANCE
+//  A driver sometimes pays two, three or four weeks ahead. The money is
+//  spread over the coming weeks (from next Monday), each week is marked paid,
+//  and the Car Finance income for each week is dated to the week it pays for,
+//  not to the day it arrived. A part week is kept as Partial.
+// ═══════════════════════════════════════════════════════════
+let _advAssignment = null, _advBusy = false;
+const ADV_MAX_WEEKS = 26;
+
+function advPlan(a, amount){
+  const weekly = Number(a.weekly_rate) || 0;
+  const byWeek = {};
+  (weeksByAssignment[a.id] || []).forEach(w => { byWeek[w.week_start] = w; });
+  const cur = mondayOf(toISO(new Date()));
+  cur.setDate(cur.getDate() + 7);                       // next Monday onwards
+  let left = Math.round(amount * 100);                  // work in cents
+  const plan = [];
+  for(let i = 0; i < ADV_MAX_WEEKS && left > 0; i++){
+    const key = toISO(cur);
+    const ex  = byWeek[key] || null;
+    const due = ex ? Number(ex.amount_due) : weekly;
+    const paid = ex ? Number(ex.amount_paid || 0) : 0;
+    const room = Math.round((due - paid) * 100);
+    if(room > 0){
+      const put = Math.min(room, left);
+      left -= put;
+      const newPaid = Math.round(paid * 100 + put) / 100;
+      plan.push({ week_start:key, existing:ex, due:due, oldPaid:paid, add:put / 100, newPaid:newPaid,
+                  status: (due - newPaid) < 0.01 ? 'Paid' : 'Partial' });
+    }
+    cur.setDate(cur.getDate() + 7);
+  }
+  return { plan:plan, leftover:left / 100 };
+}
+
+function advOpen(assignmentId){
+  const a = assignments.find(x => x.id === assignmentId);
+  if(!a || a.status !== 'Active') return;
+  _advAssignment = a;
+  const nm = a.drivers ? a.drivers.first_name + ' ' + a.drivers.last_name : 'Driver';
+  document.getElementById('advWho').textContent = nm + (a.cars ? ' · ' + a.cars.rego : '');
+  document.getElementById('advRate').textContent = money(a.weekly_rate);
+  const q = document.getElementById('advQuick');
+  q.innerHTML = [1,2,3,4].map(n =>
+    '<button type="button" onclick="advQuick(' + n + ')">' + n + ' week' + (n === 1 ? '' : 's') + '</button>').join('');
+  document.getElementById('advAmount').value = '';
+  advRender();
+  document.getElementById('advModal').classList.add('open');
+  setTimeout(() => document.getElementById('advAmount').focus(), 50);
+}
+
+function advClose(){
+  if(_advBusy) return;
+  document.getElementById('advModal').classList.remove('open');
+  _advAssignment = null;
+}
+
+function advQuick(n){
+  if(!_advAssignment) return;
+  document.getElementById('advAmount').value = (Math.round(Number(_advAssignment.weekly_rate) * n * 100) / 100).toFixed(2);
+  advRender();
+}
+
+function advRender(){
+  const a = _advAssignment; if(!a) return;
+  const box = document.getElementById('advPlan');
+  const btn = document.getElementById('advSaveBtn');
+  const amount = parseFloat(document.getElementById('advAmount').value);
+  if(!(amount > 0)){ box.innerHTML = ''; btn.disabled = true; return; }
+  const r = advPlan(a, amount);
+  const fmt = d => new Date(d + 'T00:00:00').toLocaleDateString('en-AU', { day:'numeric', month:'short', year:'numeric' });
+  let html = r.plan.map(p =>
+    '<div class="adv-line"><span>Week of ' + fmt(p.week_start) + '</span>' +
+    '<b class="' + (p.status === 'Paid' ? 'ok' : 'part') + '">' +
+    (p.status === 'Paid' ? 'Paid ' + money(p.newPaid) : 'Part ' + money(p.newPaid) + ' of ' + money(p.due)) + '</b></div>').join('');
+  let bad = false;
+  if(!(Number(a.weekly_rate) > 0)){ html += '<div class="adv-warn">This rental has no weekly rate set.</div>'; bad = true; }
+  else if(r.leftover > 0.004){
+    html += '<div class="adv-warn">That is more than ' + ADV_MAX_WEEKS + ' weeks of rent. Please check the amount.</div>'; bad = true;
+  }
+  box.innerHTML = html;
+  btn.disabled = bad || !r.plan.length;
+}
+
+async function advSave(){
+  const a = _advAssignment;
+  if(!a || _advBusy) return;
+  const amount = parseFloat(document.getElementById('advAmount').value);
+  if(!(amount > 0)){ alert('Enter the amount received.'); return; }
+  const r = advPlan(a, amount);
+  if(!r.plan.length || r.leftover > 0.004){ alert('That amount cannot be placed against the coming weeks. Please check it.'); return; }
+  const first = r.plan[0].week_start, last = r.plan[r.plan.length - 1].week_start;
+  const fmt = d => new Date(d + 'T00:00:00').toLocaleDateString('en-AU', { day:'numeric', month:'short', year:'numeric' });
+  if(!confirm('Record ' + money(amount) + ' received in advance?\n\n' +
+              r.plan.length + ' week' + (r.plan.length === 1 ? '' : 's') + ', from the week of ' + fmt(first) +
+              (first === last ? '' : ' to the week of ' + fmt(last)) + '.')) return;
+
+  _advBusy = true;
+  const btn = document.getElementById('advSaveBtn'); btn.disabled = true; btn.textContent = 'Saving…';
+  const today = toISO(new Date());
+  const driverName = a.drivers ? a.drivers.first_name + ' ' + a.drivers.last_name : null;
+  const done = [];                                      // what has been written, so it can be undone
+  const must = (res, what, wantRows) => {
+    if(res.error) throw new Error(what + ': ' + res.error.message);
+    if(wantRows && (!res.data || res.data.length !== wantRows)) throw new Error(what + ' was refused by the database.');
+    return res;
+  };
+  const writePayment = async (weekId, amountPaid, weekStart, entry) => {
+    // keep the exact old record(s), so an undo can put them back unchanged
+    const oldRes = must(await _db.from('rent_payments').select('*').eq('rent_week_id', weekId), 'Reading the old payment record');
+    if(entry) entry.oldPay = oldRes.data || [];
+    must(await _db.from('rent_payments').delete().eq('rent_week_id', weekId), 'Removing the old payment record');
+    if(entry) entry.payTouched = true;
+    must(await _db.from('rent_payments').insert({
+      car_id: a.car_id, driver_name: driverName, amount: amountPaid, payment_date: weekStart,
+      note: 'Paid in advance — week of ' + weekStart, rent_week_id: weekId
+    }).select('id'), 'Saving the payment record', 1);
+  };
+
+  let failure = null;
+  try{
+    for(const p of r.plan){
+      if(p.existing){
+        const entry = { kind:'upd', p:p, weekTouched:false, payTouched:false, oldPay:null };
+        done.push(entry);
+        must(await _db.from('rent_weeks').update({ status:p.status, amount_paid:p.newPaid, paid_date:today })
+              .eq('id', p.existing.id).select('id'), 'Updating the week of ' + p.week_start, 1);
+        entry.weekTouched = true;
+        await writePayment(p.existing.id, p.newPaid, p.week_start, entry);
+      } else {
+        const ins = must(await _db.from('rent_weeks').insert({
+          assignment_id: a.id, week_start: p.week_start, amount_due: p.due, amount_paid: p.newPaid,
+          status: p.status, paid_date: today, note: 'Paid in advance — received ' + today
+        }).select(), 'Adding the week of ' + p.week_start, 1);
+        const wid = ins.data[0].id;
+        done.push({ kind:'new', id:wid, p:p });
+        await writePayment(wid, p.newPaid, p.week_start);
+      }
+    }
+  } catch(e){ failure = e; }
+
+  if(failure){
+    // Put everything back exactly as it was.
+    let undoFailed = false;
+    for(const d of done.slice().reverse()){
+      try{
+        if(d.kind === 'new'){
+          await _db.from('rent_payments').delete().eq('rent_week_id', d.id);
+          await _db.from('rent_weeks').delete().eq('id', d.id);
+        } else {
+          const ex = d.p.existing;
+          if(d.weekTouched){
+            const u = await _db.from('rent_weeks').update({ status:ex.status, amount_paid:ex.amount_paid, paid_date:ex.paid_date || null }).eq('id', ex.id).select('id');
+            if(u.error || !u.data || u.data.length !== 1) undoFailed = true;
+          }
+          if(d.payTouched){
+            await _db.from('rent_payments').delete().eq('rent_week_id', ex.id);
+            if(d.oldPay && d.oldPay.length){
+              const ri = await _db.from('rent_payments').insert(d.oldPay).select('id');
+              if(ri.error || !ri.data || ri.data.length !== d.oldPay.length) undoFailed = true;
+            }
+          }
+        }
+      } catch(_){ undoFailed = true; }
+    }
+    _advBusy = false; btn.textContent = 'Save advance rent'; btn.disabled = false;
+    alert('The advance rent was NOT saved.\n\n' + failure.message + '\n\n' +
+          (undoFailed ? 'Some steps could not be undone automatically. Please check this driver in the Rent Tracker and Car Finance.'
+                      : 'Nothing was changed.'));
+    await loadAll();
+    return;
+  }
+
+  _advBusy = false; btn.textContent = 'Save advance rent';
+  const aid = a.id;
+  advClose();
+  await loadAll();
+  const card = document.getElementById('card-' + aid);
+  if(card) card.classList.add('open');
+}
+
 let _partialWeek = null, _partialAssignment = null;
 
 function openPartial(weekId, assignmentId){
@@ -1376,6 +1591,33 @@ async function signOut() {
     <div class="pm-foot">
       <button class="btn btn-outline" onclick="closePartial()">Cancel</button>
       <button class="btn btn-paid" onclick="savePartial()">Save payment</button>
+    </div>
+  </div>
+</div>
+<div class="pm-overlay" id="advModal">
+  <div class="pm-box" onclick="event.stopPropagation()">
+    <div class="pm-head">
+      <div>
+        <div class="pm-title">Rent received in advance</div>
+        <div class="pm-sub" id="advWho"></div>
+      </div>
+      <button class="pm-close" onclick="advClose()">&times;</button>
+    </div>
+    <div class="pm-body">
+      <div class="pm-row"><span>Weekly rent</span><b id="advRate">$0</b></div>
+      <label class="pm-label">How many weeks?</label>
+      <div class="adv-quick" id="advQuick"></div>
+      <label class="pm-label">Amount received</label>
+      <div class="pm-input-wrap">
+        <span class="pm-dollar">$</span>
+        <input type="number" id="advAmount" min="0" step="0.01" placeholder="0.00" oninput="advRender()">
+      </div>
+      <div class="adv-plan" id="advPlan"></div>
+      <div class="pm-note">Each week is marked paid, and the money is counted in the week it pays for &mdash; not the day you received it. Weeks start from next Monday.</div>
+    </div>
+    <div class="pm-foot">
+      <button class="btn btn-outline" onclick="advClose()">Cancel</button>
+      <button class="btn btn-paid" id="advSaveBtn" onclick="advSave()">Save advance rent</button>
     </div>
   </div>
 </div>
