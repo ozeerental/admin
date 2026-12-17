@@ -1,4 +1,4 @@
-l<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -520,6 +520,7 @@ async function endAssignment(id){
   document.getElementById('ret_first_amt').value = '';
   document.getElementById('ret_ahead').value = 'keep';
   document.getElementById('ret_bond_reason').value = '';
+  await ceLoadHandover();
   updateReturnExtras();
   ceEmailHint();
   document.getElementById('returnModal').classList.add('open');
@@ -628,7 +629,7 @@ async function _saveReturnCore(){
     bond_returned: bondChoice,
     bond_returned_amount: (bondChoice === 'No' || isNaN(bondAmt)) ? null : bondAmt,
     damages: document.getElementById('ret_damages').value.trim() || null,
-    return_comments: document.getElementById('ret_comments').value.trim() || null
+    return_comments: ceJoinComments(document.getElementById('ret_comments').value.trim(), ceAccLine()) || null
   };
 
   const { error } = await window._sb.from('car_assignments').update(upd).eq('id', id);
@@ -1022,6 +1023,15 @@ async function signOut() {
         </select>
       </div>
 
+      <!-- What was in the car at handover vs now -->
+      <div class="form-group" id="ret_accWrap">
+        <label class="form-label">Items in the Car — Tick What Is There Now</label>
+        <div id="ret_accNote" class="ret-hint" style="margin-bottom:.6rem;"></div>
+        <div id="ret_accGrid" style="display:grid;grid-template-columns:1fr 1fr;gap:.5rem;"></div>
+        <input type="text" class="form-input" id="ret_acc_extra" maxlength="200" placeholder="Other items (optional)" style="margin-top:.6rem;">
+        <div id="ret_accSummary" style="margin-top:.6rem;font-size:.82rem;font-weight:700;"></div>
+      </div>
+
       <div class="form-row">
         <div class="form-group">
           <label class="form-label">Bond Returned?</label>
@@ -1355,5 +1365,97 @@ async function saveReturn(){
   try{ await _saveReturnCore(); }
   finally{ _returnBusy = false; if(btn){ btn.disabled = false; btn.textContent = 'Save & End Rental'; } }
 }
+</script>
+<script>
+// ═══════════════════════════════════════════════════════════════
+//  RETURN FORM: items in the car, compared with the handover checklist
+//  The handover checklist (fuel, odometer, accessories, notes) is kept on the
+//  driver's record when they are approved. Here the same items are shown again:
+//  tick what is in the car now. Anything given but not ticked is "missing";
+//  anything ticked that was not given is "extra". The result is written into the
+//  rental's return comments.
+// ═══════════════════════════════════════════════════════════════
+var CE_ACC = ['Phone holder','USB charger','Dash cam','Floor mats','Spare tyre','Car manual','Toll tag','First aid kit'];
+
+async function ceLoadHandover(){
+  var a = _returnAssignment; if(!a) return;
+  a._ho = { has:false, given:[], fuel:'', odo:'', comments:'' };
+  try{
+    var r = await window._sb.from('drivers').select('handover_accessories,handover_fuel_level,handover_odometer,handover_comments').eq('id', a.driver_id).single();
+    if(!r.error && r.data){
+      var d = r.data;
+      var given = String(d.handover_accessories || '').split(',').map(function(x){ return x.trim(); }).filter(Boolean);
+      a._ho = { has: !!(given.length || d.handover_fuel_level || d.handover_odometer || d.handover_comments),
+                given: given, fuel: d.handover_fuel_level || '', odo: d.handover_odometer || '', comments: d.handover_comments || '' };
+    }
+  }catch(_){}
+  ceRenderAcc();
+}
+
+function ceRenderAcc(){
+  var a = _returnAssignment, ho = a._ho, grid = document.getElementById('ret_accGrid'), note = document.getElementById('ret_accNote');
+  grid.innerHTML = '';
+  document.getElementById('ret_acc_extra').value = '';
+  var items = CE_ACC.slice();
+  ho.given.forEach(function(g){ if(items.indexOf(g) === -1) items.push(g); });     // anything custom that was handed over
+  items.forEach(function(name){
+    var given = ho.given.indexOf(name) !== -1;
+    var lab = document.createElement('label');
+    lab.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:.82rem;color:rgba(255,255,255,.8);cursor:pointer;';
+    var cb = document.createElement('input');
+    cb.type = 'checkbox'; cb.className = 'ret-acc'; cb.value = name; cb.checked = given;
+    cb.style.cssText = 'width:16px;height:16px;accent-color:#f8b400;';
+    cb.onchange = ceAccSummary;
+    var nm = document.createElement('span'); nm.textContent = name;
+    var tag = document.createElement('small');
+    tag.textContent = given ? 'given' : '';
+    tag.style.cssText = 'color:#4ade80;font-weight:700;margin-left:auto;';
+    lab.appendChild(cb); lab.appendChild(nm); lab.appendChild(tag);
+    grid.appendChild(lab);
+  });
+  var bits = [];
+  if(ho.fuel) bits.push('Fuel ' + ho.fuel);
+  if(ho.odo) bits.push('Odometer ' + Number(ho.odo).toLocaleString('en-AU') + ' km');
+  note.textContent = ho.has
+    ? 'At handover: ' + (bits.length ? bits.join(' · ') + ' · ' : '') + (ho.given.length ? ho.given.length + ' item' + (ho.given.length === 1 ? '' : 's') + ' given' : 'no accessories given')
+      + (ho.comments ? '. Handover notes: ' + ho.comments : '') + '.'
+    : 'No handover checklist was recorded for this driver. Tick what is in the car now.';
+  ceAccSummary();
+}
+
+function ceAccState(){
+  var a = _returnAssignment, ho = a && a._ho ? a._ho : { given:[] }, present = [], missing = [], extra = [];
+  Array.prototype.forEach.call(document.querySelectorAll('.ret-acc'), function(cb){
+    var given = ho.given.indexOf(cb.value) !== -1;
+    if(cb.checked) present.push(cb.value);
+    if(given && !cb.checked) missing.push(cb.value);
+    if(!given && cb.checked && ho.has) extra.push(cb.value);
+  });
+  return { present: present, missing: missing, extra: extra, other: (document.getElementById('ret_acc_extra').value || '').trim(), has: !!(ho && ho.has) };
+}
+
+function ceAccSummary(){
+  var box = document.getElementById('ret_accSummary'); if(!box) return;
+  var s = ceAccState(); box.innerHTML = '';
+  var add = function(color, txt){ var d = document.createElement('div'); d.style.color = color; d.textContent = txt; box.appendChild(d); };
+  if(!s.has) return;
+  if(!s.missing.length && !s.extra.length) add('#4ade80', '✓ Everything given at handover is back in the car.');
+  if(s.missing.length) add('#f87171', 'Missing: ' + s.missing.join(', '));
+  if(s.extra.length) add('#60a5fa', 'Extra (not given at handover): ' + s.extra.join(', '));
+}
+
+// One line for the rental's record. Empty when there is nothing to record.
+function ceAccLine(){
+  var s = ceAccState();
+  if(!s.has && !s.present.length && !s.other) return '';
+  var parts = ['In car at return: ' + (s.present.length ? s.present.join(', ') : 'none of the listed items')];
+  if(s.has){
+    parts.push('Missing: ' + (s.missing.length ? s.missing.join(', ') : 'none'));
+    parts.push('Extra: ' + (s.extra.length ? s.extra.join(', ') : 'none'));
+  } else parts.push('(no handover list on file)');
+  if(s.other) parts.push('Other: ' + s.other);
+  return 'ITEMS CHECK — ' + parts.join(' | ');
+}
+function ceJoinComments(a, b){ return [a, b].filter(Boolean).join('\n'); }
 </script>
 </body></html>
